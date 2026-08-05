@@ -16,6 +16,10 @@
   "bin": {
     "memoryplugin-mcp-server": "dist/index.js"
   },
+  "files": [
+    "dist",
+    "src"
+  ],
   "scripts": {
     "build": "tsc && shx chmod +x dist/index.js && shx cp dist/index.js dist/cli.js",
     "prepare": "npm run build",
