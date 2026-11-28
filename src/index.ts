@@ -332,7 +332,7 @@ class MemoryPluginClient {
 const server = new Server(
   {
     name: "memory-plugin-server",
-    version: "1.4.0",
+    version: "1.0.0",
   },
   {
     capabilities: {
@@ -582,7 +582,7 @@ Returns synthesized summaries (not raw conversation logs) with source metadata f
         mode: {
           type: "string",
           enum: ["speed", "quality"],
-          description: "Retrieval mode. 'speed' (default) is fastest; 'quality' runs a slower, more thorough retrieval pipeline for hard or ambiguous queries.",
+          description: "Retrieval mode. 'speed' (default) uses fast models; 'quality' uses DeepSeek V4 Flash for higher-quality retrieval at higher latency.",
         },
       },
       required: [],
@@ -710,18 +710,6 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
 
   if (!args) {
     throw new Error("No arguments provided");
-  }
-
-  if (!memoryClient) {
-    return {
-      content: [
-        {
-          type: "text",
-          text: "MEMORY_PLUGIN_TOKEN environment variable is not set. Get your API token from https://www.memoryplugin.com/dashboard and add it to your MCP client configuration, then restart the client.",
-        },
-      ],
-      isError: true,
-    };
   }
 
   try {
@@ -1150,7 +1138,9 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
 
         // Format messages as readable conversation
         const formattedMessages = conversation.messages.map((m) => {
-          const role = m.sender === "user" ? "User" : "Assistant";
+          // Keep aliases aligned with the web export; this package ships independently.
+          const sender = (m.sender || "").trim().toLowerCase();
+          const role = ["user", "human", "you", "me"].includes(sender) ? "User" : "Assistant";
           return `**${role}:** ${m.text}`;
         });
 
@@ -1313,15 +1303,11 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
 async function main() {
   const token = process.env.MEMORY_PLUGIN_TOKEN;
 
-  if (token) {
-    memoryClient = new MemoryPluginClient(token);
-  } else {
-    // Start anyway so MCP clients and registry health checks can list tools;
-    // tool calls surface a configuration error until the token is provided.
-    console.error(
-      "Warning: MEMORY_PLUGIN_TOKEN is not set. Tools will be listed, but calls will fail until the token is configured.",
-    );
+  if (!token) {
+    throw new Error("MEMORY_PLUGIN_TOKEN environment variable is required");
   }
+
+  memoryClient = new MemoryPluginClient(token);
 
   const transport = new StdioServerTransport();
   await server.connect(transport);
