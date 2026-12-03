@@ -120,6 +120,17 @@ interface FullConversationResponse {
   tokenCount: number;
 }
 
+interface ConversationListResponse {
+  items: Array<{
+    id: string;
+    title: string;
+    sourceId: string;
+    messageCount: number;
+    lastMessageAt: string;
+  }>;
+  total: number;
+}
+
 interface ConversationExportResponse {
   downloadUrl: string;
   filename: string;
@@ -276,6 +287,18 @@ class MemoryPluginClient {
     });
   }
 
+  async findConversations(params: {
+    title: string;
+    pageSize: number;
+  }): Promise<ApiResponse<ConversationListResponse>> {
+    const searchParams = new URLSearchParams({
+      title: params.title,
+      pageSize: String(params.pageSize),
+      onlyAiReadable: "true",
+    });
+    return this.fetchApi(`/chat-history/chats?${searchParams}`);
+  }
+
   async getFullConversation(
     conversationId: string,
   ): Promise<ApiResponse<FullConversationResponse>> {
@@ -326,6 +349,37 @@ class MemoryPluginClient {
       body: JSON.stringify(params),
     });
   }
+}
+
+// Conversation tool copy and range rules mirror the hosted MCP server
+// (app/api/mcp/[transport]/route.ts and libs/mcp/auth-helpers.ts in the
+// MemoryPlugin app) so an agent gets the same answers through either server.
+// Keep them in sync when either changes.
+const FIND_CONVERSATIONS_DESCRIPTION =
+  "Find past conversations by title in the chat history the user has synced to MemoryPlugin. Matches any part of the title, ignoring case, and returns the newest matches first with each conversation's ID, title, message count, last activity time and platform. Use when the user names a specific conversation. Pass the conversationId to get_full_conversation; to read only part of it, such as the last 15 messages, use fromMessage and toMessage with the message count.";
+const GET_CONVERSATION_SUMMARY_DESCRIPTION =
+  "Get details of a specific past conversation. For short conversations (<5K tokens), returns the full transcript. For longer conversations, returns an AI-generated summary. Use when the user wants to dive deeper into a conversation returned by recall_chat_history. Requires the conversationId from find_conversations or from recall_chat_history's sources array.";
+const GET_FULL_CONVERSATION_DESCRIPTION =
+  "Get the transcript of a specific past conversation, without summarization. Returns every message by default. To read part of it, pass fromMessage and toMessage: positions counted from 1 in conversation order, both inclusive. For example, the last 15 messages of a 55-message conversation are fromMessage 41 and toMessage 55. Get the conversationId and message count from find_conversations, or the conversationId from recall_chat_history's sources array.";
+const EXPORT_CONVERSATION_DESCRIPTION = `Download the complete transcript of a past conversation as a machine-readable JSON file. Returns a temporary download URL (expires in 15 minutes, no auth needed) that you fetch yourself to get the full conversation as structured messages (role, content, timestamp).
+
+Use when a transcript is too long to read inline, or when you need it as a file for analysis or scripting. To read a short transcript directly, use get_full_conversation instead. Requires the conversationId from find_conversations or from recall_chat_history's sources array.`;
+const CONVERSATION_ID_PROPERTY_DESCRIPTION =
+  "Conversation ID from find_conversations or recall_chat_history's sources array";
+
+const DEFAULT_FIND_LIMIT = 10;
+const MAX_FIND_LIMIT = 25;
+// The REST chat list rejects page sizes under 10; smaller limits are trimmed here.
+const REST_MIN_PAGE_SIZE = 10;
+// Same per-call cap as the hosted server, so a range answers identically there.
+const MAX_MESSAGES_PER_RANGE = 1000;
+
+function isWholeNumberFromOne(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 1;
+}
+
+function textResult(text: string, isError: boolean) {
+  return { content: [{ type: "text" as const, text }], isError };
 }
 
 // MCP Server implementation
@@ -589,14 +643,32 @@ Returns synthesized summaries (not raw conversation logs) with source metadata f
     },
   },
   {
+    name: "find_conversations",
+    description: FIND_CONVERSATIONS_DESCRIPTION,
+    inputSchema: {
+      type: "object",
+      properties: {
+        title: {
+          type: "string",
+          description: "Part of the conversation title to match, case-insensitive.",
+        },
+        limit: {
+          type: "number",
+          description: "Maximum conversations to return (default 10, max 25).",
+        },
+      },
+      required: ["title"],
+    },
+  },
+  {
     name: "get_conversation_summary",
-    description: "Get details of a specific past conversation. For short conversations (<5K tokens), returns the full transcript. For longer conversations, returns an AI-generated summary. Use when the user wants to dive deeper into a conversation returned by recall_chat_history. Requires the conversationId from that tool's sources array.",
+    description: GET_CONVERSATION_SUMMARY_DESCRIPTION,
     inputSchema: {
       type: "object",
       properties: {
         conversationId: {
           type: "string",
-          description: "Conversation ID from the recall_chat_history sources array",
+          description: CONVERSATION_ID_PROPERTY_DESCRIPTION,
         },
       },
       required: ["conversationId"],
@@ -604,13 +676,21 @@ Returns synthesized summaries (not raw conversation logs) with source metadata f
   },
   {
     name: "get_full_conversation",
-    description: "Get the complete transcript of a specific past conversation. Returns all messages in the conversation without summarization. Use when you need the raw conversation content. Requires the conversationId from recall_chat_history's sources array.",
+    description: GET_FULL_CONVERSATION_DESCRIPTION,
     inputSchema: {
       type: "object",
       properties: {
         conversationId: {
           type: "string",
-          description: "Conversation ID from the recall_chat_history sources array",
+          description: CONVERSATION_ID_PROPERTY_DESCRIPTION,
+        },
+        fromMessage: {
+          type: "number",
+          description: "Optional. First message to return, counting from 1. Defaults to 1.",
+        },
+        toMessage: {
+          type: "number",
+          description: "Optional. Last message to return, inclusive. Defaults to the last message; values past the end stop at the last message.",
         },
       },
       required: ["conversationId"],
@@ -618,15 +698,13 @@ Returns synthesized summaries (not raw conversation logs) with source metadata f
   },
   {
     name: "export_conversation",
-    description: `Download the complete transcript of a past conversation as a machine-readable JSON file. Returns a temporary download URL (expires in 15 minutes, no auth needed) that you fetch yourself to get the full conversation as structured messages (role, content, timestamp).
-
-Use when a transcript is too long to read inline, or when you need it as a file for analysis or scripting. To read a short transcript directly, use get_full_conversation instead. Requires the conversationId from recall_chat_history's sources array.`,
+    description: EXPORT_CONVERSATION_DESCRIPTION,
     inputSchema: {
       type: "object",
       properties: {
         conversationId: {
           type: "string",
-          description: "Conversation ID from the recall_chat_history sources array",
+          description: CONVERSATION_ID_PROPERTY_DESCRIPTION,
         },
       },
       required: ["conversationId"],
@@ -1105,8 +1183,66 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         };
       }
 
+      case "find_conversations": {
+        const { title, limit } = args as { title?: unknown; limit?: unknown };
+
+        if (typeof title !== "string" || !title.trim()) {
+          return textResult("Title is required.", true);
+        }
+        if (limit !== undefined && !(isWholeNumberFromOne(limit) && limit <= MAX_FIND_LIMIT)) {
+          return textResult(`limit must be a whole number from 1 to ${MAX_FIND_LIMIT}.`, true);
+        }
+        const requestedLimit = typeof limit === "number" ? limit : DEFAULT_FIND_LIMIT;
+
+        // onlyAiReadable (set by the client method) skips excluded and
+        // quota-blocked chats, which the transcript tools can't serve.
+        const result = await memoryClient.findConversations({
+          title: title.trim(),
+          pageSize: Math.max(requestedLimit, REST_MIN_PAGE_SIZE),
+        });
+        if (result.error) {
+          return textResult(`Failed to find conversations: ${result.error}`, true);
+        }
+
+        // Same reply shape as the hosted tool. No field may be named
+        // `content`: ChatGPT blanks MCP replies that carry one.
+        const reply = {
+          conversations: (result.data?.items ?? []).slice(0, requestedLimit).map((item) => ({
+            conversationId: item.id,
+            title: item.title,
+            messageCount: item.messageCount,
+            lastMessageAt: item.lastMessageAt,
+            provider: item.sourceId,
+          })),
+          total: result.data?.total ?? 0,
+        };
+        return textResult(JSON.stringify(reply, null, 2), false);
+      }
+
       case "get_full_conversation": {
-        const { conversationId } = args as { conversationId: string };
+        const { conversationId, fromMessage, toMessage } = args as {
+          conversationId: string;
+          fromMessage?: unknown;
+          toMessage?: unknown;
+        };
+
+        // A range is opt-in: without one, the reply below stays exactly what
+        // existing clients already receive. Bad bounds fail before any fetch.
+        const hasRange = fromMessage !== undefined || toMessage !== undefined;
+        if (hasRange) {
+          const boundsValid =
+            (fromMessage === undefined || isWholeNumberFromOne(fromMessage)) &&
+            (toMessage === undefined || isWholeNumberFromOne(toMessage));
+          if (!boundsValid) {
+            return textResult("fromMessage and toMessage must be whole numbers of 1 or more.", true);
+          }
+          if (fromMessage !== undefined && toMessage !== undefined && fromMessage > toMessage) {
+            return textResult(
+              `fromMessage (${fromMessage}) must not be greater than toMessage (${toMessage}).`,
+              true,
+            );
+          }
+        }
 
         const result = await memoryClient.getFullConversation(conversationId);
 
@@ -1137,13 +1273,36 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         }
 
         // Format messages as readable conversation
-        const formattedMessages = conversation.messages.map((m) => {
+        const formatMessage = (m: { sender: string; text: string }) => {
           // Keep aliases aligned with the web export; this package ships independently.
           const sender = (m.sender || "").trim().toLowerCase();
           const role = ["user", "human", "you", "me"].includes(sender) ? "User" : "Assistant";
           return `**${role}:** ${m.text}`;
-        });
+        };
 
+        if (hasRange) {
+          // Positions are 1-based over the transcript the API returned, which
+          // is the full conversation, so the total here is the live count.
+          const totalMessages = conversation.messages.length;
+          const from = (fromMessage as number | undefined) ?? 1;
+          if (from > totalMessages) {
+            const noun = totalMessages === 1 ? "message" : "messages";
+            return textResult(
+              `This conversation has ${totalMessages} ${noun}. Ask for fromMessage between 1 and ${totalMessages}.`,
+              true,
+            );
+          }
+          const to = Math.min(
+            (toMessage as number | undefined) ?? totalMessages,
+            totalMessages,
+            from + MAX_MESSAGES_PER_RANGE - 1,
+          );
+          const rangeHeader = `# ${conversation.title}\n\n*Messages ${from}–${to} of ${totalMessages}*\n\n---\n\n`;
+          const rangeBody = conversation.messages.slice(from - 1, to).map(formatMessage).join("\n\n");
+          return textResult(rangeHeader + rangeBody, false);
+        }
+
+        const formattedMessages = conversation.messages.map(formatMessage);
         const header = `# ${conversation.title}\n\n*${conversation.tokenCount.toLocaleString()} tokens*\n\n---\n\n`;
 
         return {

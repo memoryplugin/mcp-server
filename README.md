@@ -107,13 +107,14 @@ The MCP server exposes these tools to AI assistants:
 ### Chat history
 
 9. `recall_chat_history` — search your imported past conversations across AI tools; supports parallel queries, token budgets, date bounds, and a quality mode
-10. `get_conversation_summary` — AI-generated summary of one past conversation (needs 5,000+ tokens; for shorter chats use `get_full_conversation`)
-11. `get_full_conversation` — the complete transcript of one past conversation
-12. `export_conversation` — a temporary download URL (expires in 15 minutes, no auth needed) the assistant fetches to get one past conversation as a structured JSON file, for transcripts too long to read inline or destined for file-based processing
+10. `find_conversations` — find past conversations by title; returns each match's ID, message count, last activity and platform
+11. `get_conversation_summary` — AI-generated summary of one past conversation (needs 5,000+ tokens; for shorter chats use `get_full_conversation`)
+12. `get_full_conversation` — the transcript of one past conversation: every message, or a range with `fromMessage` and `toMessage` (for example, the last 15 messages)
+13. `export_conversation` — a temporary download URL (expires in 15 minutes, no auth needed) the assistant fetches to get one past conversation as a structured JSON file, for transcripts too long to read inline or destined for file-based processing
 
 ### Files
 
-13. `search_uploaded_files` — search documents you uploaded to your MemoryPlugin file buckets
+14. `search_uploaded_files` — search documents you uploaded to your MemoryPlugin file buckets
 
 ## Example Usage
 

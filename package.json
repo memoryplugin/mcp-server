@@ -1,6 +1,6 @@
 {
   "name": "@memoryplugin/mcp-server",
-  "version": "1.4.1",
+  "version": "1.5.0",
   "description": "MCP server for MemoryPlugin API integration",
   "license": "MIT",
   "repository": {
